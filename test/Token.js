@@ -4,6 +4,90 @@ const truffleAssert = require("truffle-assertions");
 const keccak256 = require("keccak256");
 
 const EUROPToken = artifacts.require("EUROPToken");
+const ERC1967Proxy = require("@openzeppelin/contracts/build/contracts/ERC1967Proxy.json");
+
+contract("burnFrom", (accounts) => {
+  const [owner, administrator, masterMinter, holder, minter, spender, forwarder] = accounts;
+  let token;
+
+  beforeEach(async () => {
+    const implementation = await EUROPToken.new();
+    const proxy = await new web3.eth.Contract(ERC1967Proxy.abi)
+      .deploy({
+        data: ERC1967Proxy.bytecode,
+        arguments: [implementation.address, implementation.contract.methods.initializeEUROP().encodeABI()],
+      })
+      .send({ from: owner, gas: 6000000 });
+    token = await EUROPToken.at(proxy.options.address);
+    await token.setAdministrator(administrator, { from: owner });
+    await token.setMasterMinter(masterMinter, { from: owner });
+    await token.addMinter(minter, 1000, { from: masterMinter });
+    await token.mint(holder, 100, { from: minter });
+  });
+
+  it("allows both minter roles to burn approved tokens and reduces supply", async () => {
+    await token.approve(minter, 30, { from: holder });
+    await token.approve(masterMinter, 20, { from: holder });
+    const receipt = await token.burnFrom(holder, 10, { from: minter });
+    truffleAssert.eventEmitted(receipt, "Transfer", (event) =>
+      event.from === holder && event.to === "0x0000000000000000000000000000000000000000" &&
+      event.value.toString() === "10"
+    );
+    await token.burnFrom(holder, 20, { from: masterMinter });
+    assert.equal((await token.balanceOf(holder)).toString(), "70");
+    assert.equal((await token.totalSupply()).toString(), "70");
+    assert.equal((await token.allowance(holder, minter)).toString(), "20");
+    assert.equal((await token.allowance(holder, masterMinter)).toString(), "0");
+  });
+
+  it("rejects non-minters even with allowance, including self-approval", async () => {
+    await token.approve(spender, 10, { from: holder });
+    await token.approve(holder, 10, { from: holder });
+    await truffleAssert.reverts(token.burnFrom(holder, 10, { from: spender }), "EUROP: not allowed to burn");
+    await truffleAssert.reverts(token.burnFrom(holder, 10, { from: holder }), "EUROP: not allowed to burn");
+    assert.equal((await token.balanceOf(holder)).toString(), "100");
+    assert.equal((await token.totalSupply()).toString(), "100");
+    assert.equal((await token.allowance(holder, spender)).toString(), "10");
+    assert.equal((await token.allowance(holder, holder)).toString(), "10");
+  });
+
+  it("rejects blacklisted owners and callers without consuming allowance", async () => {
+    await token.approve(minter, 10, { from: holder });
+    await token.blacklist(holder, { from: administrator });
+    await truffleAssert.reverts(token.burnFrom(holder, 10, { from: minter }), "Blacklistable: account is blacklisted");
+    await token.unBlacklist(holder, { from: administrator });
+    await token.blacklist(minter, { from: administrator });
+    await truffleAssert.reverts(token.burnFrom(holder, 10, { from: minter }), "Blacklistable: account is blacklisted");
+    assert.equal((await token.balanceOf(holder)).toString(), "100");
+    assert.equal((await token.totalSupply()).toString(), "100");
+    assert.equal((await token.allowance(holder, minter)).toString(), "10");
+  });
+
+  it("requires sufficient allowance and an unpaused token", async () => {
+    await token.approve(minter, 9, { from: holder });
+    await truffleAssert.reverts(token.burnFrom(holder, 10, { from: minter }), "ERC20: insufficient allowance");
+    await token.approve(minter, 10, { from: holder });
+    await token.pause({ from: administrator });
+    await truffleAssert.reverts(token.burnFrom(holder, 10, { from: minter }), "Pausable: paused");
+    assert.equal((await token.balanceOf(holder)).toString(), "100");
+    assert.equal((await token.totalSupply()).toString(), "100");
+    assert.equal((await token.allowance(holder, minter)).toString(), "10");
+  });
+
+  it("uses the forwarded sender for authorization, blacklist and allowance", async () => {
+    await token.setTrustedForwarder(forwarder, { from: administrator });
+    await token.approve(minter, 20, { from: holder });
+    const data = token.contract.methods.burnFrom(holder, 10).encodeABI() + minter.slice(2);
+    await web3.eth.sendTransaction({ from: forwarder, to: token.address, data, gas: 500000 });
+    assert.equal((await token.balanceOf(holder)).toString(), "90");
+    assert.equal((await token.allowance(holder, minter)).toString(), "10");
+    await token.blacklist(minter, { from: administrator });
+    await truffleAssert.reverts(
+      web3.eth.call({ from: forwarder, to: token.address, data }),
+      "Blacklistable: account is blacklisted"
+    );
+  });
+});
 
 contract("compile", (accounts) => {
   it("has a name", async function () {
