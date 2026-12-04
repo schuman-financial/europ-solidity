@@ -51,6 +51,10 @@ The EUROP contract contains all the functions of the *ERC20PresetMinterPauserUpg
 *Description* : allows a minter to burn some of its own tokens. Validates that caller is a minter and that sender is not blacklisted, amount is less than or equal to the minter's account balance
 *Parameters* : _amount uint256 the amount of tokens to be burned
 
+**burnFrom(address account, uint256 amount)**
+*Description* : allows a master minter or minter to burn tokens from an account that has granted it sufficient allowance. Both the caller and account must not be blacklisted, and the token must not be paused.
+*Parameters* : account The account whose tokens will be burned, amount The amount of tokens to be burned
+
 **forceTransfer(address from, address to, uint256 amount)**
 *Description* : force a transfer from any account to any account. Validates that caller is the admin
 *Parameters* : from address the account from wich to send, to address the account that will receive the tokens, amount uint256 the amount of token to send
